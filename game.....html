@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Home Laser Tag</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#101a3a;color:#fff;font:16px system-ui,sans-serif;user-select:none;-webkit-user-select:none}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;gap:10px;padding:max(16px,env(safe-area-inset-top)) 16px;overflow:auto;background:#101a3af2;box-sizing:border-box}
+[hidden]{display:none!important}
+h1{margin:4px 0;color:#7ff6ff}p{margin:0;text-align:center;max-width:34ch}
+input,select,button{font:600 1rem system-ui;padding:12px 18px;border-radius:12px;border:0}
+button{background:#6dff8b;color:#101a3a}
+.row{display:flex;justify-content:space-between;gap:16px;width:min(100%,360px);padding:8px 12px;border-radius:8px;border-left:12px solid;background:#ffffff18;box-sizing:border-box}
+#top{position:fixed;top:max(8px,env(safe-area-inset-top));left:12px;right:12px;display:flex;justify-content:space-between;font-weight:800;text-shadow:0 1px 4px #000}
+#aim{position:fixed;left:50%;top:50%;width:44px;height:44px;margin:-24px;border:2px solid #fff;border-radius:50%;box-shadow:0 0 8px #000}
+#aim.hit{border-color:#ff3b5c;transform:scale(1.5)}
+#fire{position:fixed;right:24px;bottom:24px;width:96px;height:96px;border-radius:50%;background:#ff3b5c;color:#fff;touch-action:manipulation}
+#info{position:fixed;left:16px;bottom:24px;font-weight:800;text-shadow:0 1px 4px #000}
+#flash{position:fixed;inset:0;pointer-events:none;background:red;opacity:0;transition:opacity .3s}
+</style></head><body>
+<video id="v" autoplay muted playsinline></video>
+<div id="game" hidden><div id="flash"></div><div id="top"><span id="hp"></span><span id="time"></span><span id="sc"></span></div><div id="aim"></div><div id="info"></div><button id="fire">Fire</button></div>
+<div id="lobby" class="screen">
+ <h1>Home Laser Tag</h1>
+ <input id="name" placeholder="Your name" maxlength="12">
+ <button id="join">Create room</button>
+ <select id="mode" hidden><option value="0">Free for all</option><option value="2">2 teams (3v3)</option><option value="3">3 teams (2v2v2)</option></select>
+ <button id="invite" hidden>Share invite link</button>
+ <div id="list" style="display:contents"></div>
+ <p id="msg">Each player wears their assigned colour (shirt, band or paper) where others can see it.</p>
+ <button id="start" hidden>Start match</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const COL=[['Red','#ff2b2b',0],['Blue','#2b7bff',215],['Green','#22c55e',130],['Yellow','#ffe11a',52],['Pink','#ff2bc2',315],['Orange','#ff8a00',26]];
+let room=new URLSearchParams(location.search).get('r'),host=!room,peer,conn,conns={},me,S={p:[],mode:0,on:false,left:0},ammo=10,busy=false,wasHp=100;
+if(!host)$('join').textContent='Join room';
+const say=t=>$('msg').textContent=t;
+const team=p=>S.mode?p.slot%S.mode:p.slot;
+
+$('join').onclick=async()=>{
+ const name=$('name').value.trim()||'Player';
+ $('join').disabled=true;
+ try{$('v').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}})}
+ catch(e){say('Camera blocked. Open the https link in Chrome or Safari and allow the camera.');$('join').disabled=false;return}
+ if(host){
+  room=Math.random().toString(36).slice(2,8);
+  peer=new Peer('hlt-'+room);
+  peer.on('open',id=>{me=id;add(id,name);$('join').hidden=true;$('mode').hidden=$('invite').hidden=$('start').hidden=false;sync()});
+  peer.on('connection',c=>{
+   c.on('data',d=>{
+    if(d.t==='join'){
+     if(S.on||S.p.length>=6){c.send({t:'no',why:S.on?'Match already started.':'Room is full.'});return}
+     conns[c.peer]=c;add(c.peer,String(d.name).slice(0,12));sync();
+    }
+    if(d.t==='shot')shot(c.peer,d.id);
+   });
+   c.on('close',()=>{delete conns[c.peer];S.p=S.p.filter(p=>p.id!==c.peer);sync()});
+  });
+ }else{
+  peer=new Peer();
+  peer.on('open',id=>{me=id;conn=peer.connect('hlt-'+room,{reliable:true});
+   conn.on('open',()=>{conn.send({t:'join',name});$('join').hidden=true;say('Joined. Waiting for the host.')});
+   conn.on('data',d=>{if(d.t==='no')say(d.why);else{S=d.s;draw()}});
+   conn.on('close',()=>{$('lobby').hidden=false;say('The host left. Ask for a new link.')});
+  });
+ }
+ peer.on('error',e=>{say('Connection problem: '+e.type+'. Reload and try again.')});
+};
+function add(id,name){const slot=[0,1,2,3,4,5].find(i=>!S.p.some(p=>p.slot===i));S.p.push({id,name,slot,hp:100,score:0,back:0})}
+function sync(){for(const c of Object.values(conns))c.send({t:'s',s:S});draw()}
+$('mode').onchange=e=>{S.mode=+e.target.value;sync()};
+$('invite').onclick=async()=>{
+ const url=location.origin+location.pathname+'?r='+room;
+ try{if(navigator.share)await navigator.share({url});else{await navigator.clipboard.writeText(url);say('Link copied.')}}catch(e){say(url)}
+};
+$('start').onclick=()=>{
+ if(new Set(S.p.map(team)).size<2)return say('You need players on at least 2 sides.');
+ S.p.forEach(p=>{p.hp=100;p.score=0;p.back=0});S.on=true;S.left=180;sync();
+};
+function shot(from,to){
+ const a=S.p.find(p=>p.id===from),b=S.p.find(p=>p.id===to);
+ if(!S.on||!a||!b||a.hp<=0||b.hp<=0||team(a)===team(b))return;
+ b.hp-=20;if(b.hp<=0){a.score++;b.back=5}sync();
+}
+if(host)setInterval(()=>{
+ if(!S.on)return;
+ S.left--;S.p.forEach(p=>{if(p.hp<=0&&--p.back<=0)p.hp=100});
+ if(S.left<=0)S.on=false;
+ sync();
+},1000);
+
+function draw(){
+ const self=S.p.find(p=>p.id===me);if(!self)return;
+ $('lobby').hidden=S.on;$('game').hidden=!S.on;
+ $('list').replaceChildren(...[...S.p].sort((a,b)=>b.score-a.score).map(p=>{
+  const d=document.createElement('div');d.className='row';d.style.borderColor=COL[p.slot][1];
+  d.textContent=p.name+(p.id===me?' (you)':'')+' · wear '+COL[p.slot][0]+(S.mode?' · team '+(team(p)+1):'')+' · tags '+p.score;return d}));
+ if(!S.on){ammo=10;wasHp=100;if(S.p.some(p=>p.score))say('Match over. Scores are above.');return}
+ if(self.hp<wasHp){$('flash').style.opacity=.6;setTimeout(()=>$('flash').style.opacity=0,200);navigator.vibrate&&navigator.vibrate(200)}
+ wasHp=self.hp;
+ $('hp').textContent=self.hp>0?'Health '+self.hp:'Out! Back in '+self.back;
+ $('time').textContent=Math.floor(S.left/60)+':'+String(S.left%60).padStart(2,'0');
+ $('sc').textContent='Tags '+self.score;
+ info();
+}
+function info(){const p=S.p.find(p=>p.id===me);$('info').textContent=(busy?'Reloading…':'Ammo '+ammo)+(p?' · You are '+COL[p.slot][0]:'')}
+
+const cv=document.createElement('canvas'),cx=cv.getContext('2d',{willReadFrequently:true});cv.width=cv.height=24;
+function target(){
+ const v=$('v');if(!v.videoWidth)return;
+ const s=Math.min(v.videoWidth,v.videoHeight)*.08;
+ cx.drawImage(v,(v.videoWidth-s)/2,(v.videoHeight-s)/2,s,s,0,0,24,24);
+ const d=cx.getImageData(0,0,24,24).data,self=S.p.find(p=>p.id===me);
+ const foes=S.p.filter(p=>team(p)!==team(self)&&p.hp>0),n=foes.map(()=>0);
+ for(let i=0;i<d.length;i+=4){
+  const r=d[i],g=d[i+1],b=d[i+2],M=Math.max(r,g,b),C=M-Math.min(r,g,b);
+  if(M<80||C/M<.55)continue;
+  const h=(60*(M===r?(g-b)/C:M===g?(b-r)/C+2:(r-g)/C+4)+360)%360;
+  foes.forEach((p,k)=>{if(Math.abs((h-COL[p.slot][2]+540)%360-180)<13)n[k]++});
+ }
+ const best=Math.max(0,...n);
+ return best>576*.2?foes[n.indexOf(best)].id:null;
+}
+$('fire').onclick=()=>{
+ const self=S.p.find(p=>p.id===me);
+ if(!S.on||busy||self.hp<=0)return;
+ ammo--;
+ const id=target();
+ if(id){host?shot(me,id):conn.send({t:'shot',id});$('aim').className='hit';setTimeout(()=>$('aim').className='',200)}
+ navigator.vibrate&&navigator.vibrate(30);
+ if(!ammo){busy=true;setTimeout(()=>{ammo=10;busy=false;info()},1500)}
+ info();
+};
+</script></body></html>
